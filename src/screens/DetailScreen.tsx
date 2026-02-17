@@ -6,6 +6,7 @@ import { RootStackParamList } from '../types';
 import { DIET_DATA, CONSTITUTIONS } from '../data';
 import { GeminiService } from '../services/GeminiService';
 import { Ionicons } from '@expo/vector-icons'; // Assuming Ionicons is available, or use a similar icon set
+import { CacheService, CACHE_DURATION } from '../services/CacheService';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Detail'>;
 
@@ -26,8 +27,45 @@ export default function DetailScreen({ route, navigation }: Props) {
         lifestyle?: string;
     } | null>(null);
 
+    /**
+     * 🗄️ 체질 가이드 불러오기 (캐시 우선!)
+     * 
+     * 작동 순서:
+     * 1. 메모장(캐시)에서 이 체질의 가이드 찾기
+     * 2. 있으면 → 바로 보여주기 (빠름!)
+     * 3. 없으면 → AI한테 물어보고 → 메모장에 저장 (7일간 유지)
+     */
     React.useEffect(() => {
-        GeminiService.getLifestyleTips(constitution).then(setTips);
+        const loadLifestyleTips = async () => {
+            // 📝 1단계: 메모장 확인하기
+            const cacheKey = `lifestyle_${constitution}`;
+            console.log(`🔍 [체질 가이드] "${constitution}" 로딩 시작`);
+
+            const cachedTips = await CacheService.get(cacheKey);
+
+            if (cachedTips) {
+                // ✅ 메모장에 있었음! 바로 사용
+                console.log(`⚡ [캐시 사용] 메모장에서 체질 가이드 가져옴!`);
+                setTips(cachedTips);
+                return;
+            }
+
+            // 🤖 2단계: AI에게 물어보기
+            console.log(`🤖 [AI 호출] 메모장에 없어서 AI한테 물어봄`);
+            try {
+                const aiTips = await GeminiService.getLifestyleTips(constitution);
+
+                // 💾 3단계: 메모장에 적어두기 (7일간 재사용)
+                await CacheService.set(cacheKey, aiTips, CACHE_DURATION.LIFESTYLE);
+                console.log(`💾 [캐시 저장] 메모장에 적어둠 (7일간 유지)`);
+
+                setTips(aiTips);
+            } catch (error) {
+                console.error('❌ [체질 가이드 로딩 실패]', error);
+            }
+        };
+
+        loadLifestyleTips();
     }, [constitution]);
 
     if (!dietInfo || !constitutionInfo) return null;
@@ -40,7 +78,9 @@ export default function DetailScreen({ route, navigation }: Props) {
                     <Ionicons name="arrow-back" size={24} color="#333" />
                 </TouchableOpacity>
                 <Text style={styles.headerTitle}>체질 가이드</Text>
-                <View style={{ width: 24 }} />
+                <TouchableOpacity onPress={() => navigation.navigate('Search')} style={styles.searchButton}>
+                    <Ionicons name="search" size={24} color="#333" />
+                </TouchableOpacity>
             </View>
 
             <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
@@ -188,7 +228,12 @@ const styles = StyleSheet.create({
         backgroundColor: '#fff',
     },
     backButton: {
-        padding: 4,
+        padding: 8,
+        marginLeft: -8,
+    },
+    searchButton: {
+        padding: 8,
+        marginRight: -8,
     },
     headerTitle: {
         fontSize: 18,

@@ -2,158 +2,173 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, TextInput, FlatList, StyleSheet, TouchableOpacity, Image, ActivityIndicator, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { RootStackParamList } from '../types';
+import { RootStackParamList, FoodItem } from '../types';
 import { DIET_DATA, CONSTITUTIONS } from '../data';
 import { GeminiService } from '../services/GeminiService';
+import { ImageService } from '../services/ImageService';
+import { useUser } from '../contexts/UserContext';
+import { CacheService, CACHE_DURATION } from '../services/CacheService';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Search'>;
 
 const THEME_COLOR = '#13ecb6';
 
-interface FoodItem {
-    name: string;
-    type: 'beneficial' | 'harmful' | 'moderate';
-    reason?: string;
-}
-
 export default function SearchScreen({ navigation }: Props) {
+    const { constitution: myConstitution } = useUser();
     const [query, setQuery] = useState('');
-    const [myConstitution, setMyConstitution] = useState<string | null>(null);
     const [results, setResults] = useState<FoodItem[]>([]);
     const [filter, setFilter] = useState<'all' | 'beneficial' | 'harmful'>('all');
     const [isSearchingAI, setIsSearchingAI] = useState(false);
+    const [isFromCache, setIsFromCache] = useState(false); // 캐시에서 가져왔는지 표시
 
-    useEffect(() => {
-        loadConstitution();
-    }, []);
+    const searchLocalData = (q: string): FoodItem[] => {
+        if (!myConstitution) return [];
+        const myDiet = DIET_DATA[myConstitution];
+        if (!myDiet) return [];
 
-    useEffect(() => {
-        if (myConstitution && !isSearchingAI) {
-            searchFoods(query);
-        }
-    }, [query, myConstitution, filter]);
-
-    const loadConstitution = async () => {
-        const saved = await AsyncStorage.getItem('user_constitution');
-        setMyConstitution(saved);
-    };
-
-    const searchFoods = (text: string) => {
-        if (!myConstitution) return;
-
-        const diet = DIET_DATA[myConstitution];
-        if (!diet) return;
-
-        let allFoods: FoodItem[] = [
-            ...diet.beneficial.map(f => ({ name: f, type: 'beneficial' as const })),
-            ...diet.harmful.map(f => ({ name: f, type: 'harmful' as const })),
+        const allItems: FoodItem[] = [
+            ...(myDiet.beneficial || []).map(name => ({ name, type: 'beneficial' as const })),
+            ...(myDiet.harmful || []).map(name => ({ name, type: 'harmful' as const })),
+            ...(myDiet.moderate || []).map(name => ({ name, type: 'moderate' as const })),
         ];
 
-        if (text) {
-            allFoods = allFoods.filter(item => item.name.includes(text));
-        }
-
-        if (filter !== 'all') {
-            allFoods = allFoods.filter(item => item.type === filter);
-        }
-
-        setResults(allFoods);
+        return allItems.filter(item => {
+            const matchesQuery = item.name.toLowerCase().includes(q.toLowerCase());
+            const matchesFilter = filter === 'all' || item.type === filter;
+            return matchesQuery && matchesFilter;
+        });
     };
 
+    /**
+     * 🔍 AI 음식 검색 (메모장 먼저 확인!)
+     * 
+     * 작동 순서:
+     * 1. 메모장(캐시)에 이미 검색한 적 있는지 확인
+     * 2. 있으면 → 바로 보여주기! (빠름! ⚡)
+     * 3. 없으면 → AI한테 물어보고 → 메모장에 적어두기
+     */
     const handleAISearch = async () => {
-        if (!query || !myConstitution) return;
+        if (!query.trim()) return;
+        if (!myConstitution) {
+            Alert.alert("알림", "먼저 체질을 설정해주세요!");
+            return;
+        }
 
         setIsSearchingAI(true);
+        setIsFromCache(false); // 초기화
+
         try {
+            // 📝 1단계: 메모장 확인하기
+            // 키 만들기: "search_목양체질_사과" 형식
+            const cacheKey = `search_${myConstitution}_${query.trim()}`;
+
+            console.log(`🔍 [검색 시작] "${query}" (체질: ${myConstitution})`);
+            const cachedResult = await CacheService.get(cacheKey);
+
+            if (cachedResult) {
+                // ✅ 메모장에 있었음! 바로 사용
+                console.log(`⚡ [캐시 사용] 메모장에서 바로 가져옴!`);
+                setResults([cachedResult as FoodItem]);
+                setIsFromCache(true); // 캐시 사용 표시
+                return; // AI 호출 안 함!
+            }
+
+            // 📞 2단계: AI에게 물어보기
+            console.log(`🤖 [AI 호출] 메모장에 없어서 AI한테 물어봄`);
             const aiResult = await GeminiService.searchFood(query, myConstitution);
-            // aiResult is { name, type, reason }
+
+            // 💾 3단계: 메모장에 적어두기 (다음에 재사용)
+            await CacheService.set(cacheKey, aiResult, CACHE_DURATION.FOOD_SEARCH);
+            console.log(`💾 [캐시 저장] 메모장에 적어둠 (1일간 유지)`);
+
             setResults([aiResult as FoodItem]);
+            setIsFromCache(false);
         } catch (e) {
-            console.error(e);
-            Alert.alert("오류", "AI 검색 중 문제가 발생했습니다.");
+            console.error('❌ [검색 실패]', e);
+            Alert.alert("분석 오류", "AI 분석 중 오류가 발생했습니다. 잠시 후 다시 시도해주세요.");
         } finally {
             setIsSearchingAI(false);
         }
     };
 
-    const renderItem = ({ item }: { item: FoodItem }) => (
-        <View style={styles.card}>
-            <View style={styles.cardImagePlaceholder}>
-                <Text style={{ fontSize: 24 }}>
-                    {item.type === 'beneficial' ? '🥗' : item.type === 'harmful' ? '🥩' : '⚖️'}
-                </Text>
-            </View>
-            <View style={styles.cardContent}>
-                <Text style={styles.cardTitle}>{item.name}</Text>
-                <View style={styles.cardMetaRow}>
-                    <View style={[styles.statusBadge, {
-                        backgroundColor: item.type === 'beneficial' ? '#E8F5E9' : item.type === 'harmful' ? '#FFEBEE' : '#FFF3E0'
-                    }]}>
-                        <Text style={[styles.statusText, {
-                            color: item.type === 'beneficial' ? '#2E7D32' : item.type === 'harmful' ? '#C62828' : '#E65100'
+    const renderItem = ({ item }: { item: FoodItem }) => {
+        const imageUrl = item.image || ImageService.getFoodImage(item.name);
+
+        return (
+            <TouchableOpacity
+                style={styles.card}
+                activeOpacity={0.7}
+                onPress={() => navigation.navigate('FoodDetail', {
+                    foodName: item.name,
+                    type: item.type,
+                    reason: item.reason,
+                    constitution: myConstitution || '',
+                    imageUrl: imageUrl
+                })}
+            >
+                <View style={styles.cardImageContainer}>
+                    <Image
+                        source={{ uri: imageUrl }}
+                        style={styles.cardImage}
+                        resizeMode="cover"
+                    />
+                </View>
+                <View style={styles.cardContent}>
+                    <Text style={styles.cardTitle}>{item.name}</Text>
+                    <View style={styles.cardMetaRow}>
+                        <View style={[styles.statusBadge, {
+                            backgroundColor: item.type === 'beneficial' ? '#E8F5E9' : item.type === 'harmful' ? '#FFEBEE' : '#FFF3E0'
                         }]}>
-                            {item.type === 'beneficial' ? '유익함 (Beneficial)' : item.type === 'harmful' ? '해로움 (Harmful)' : '보통 (Moderate)'}
-                        </Text>
+                            <Text style={[styles.statusText, {
+                                color: item.type === 'beneficial' ? '#2E7D32' : item.type === 'harmful' ? '#C62828' : '#E65100'
+                            }]}>
+                                {item.type === 'beneficial' ? '유익함' : item.type === 'harmful' ? '해로움' : '보통'}
+                            </Text>
+                        </View>
                     </View>
                 </View>
-                <Text style={styles.cardDesc}>
-                    {item.reason ? item.reason :
-                        item.type === 'beneficial' ? '체질에 생기를 때려넣어줍니다.' : '건강을 위해 피하는 것이 상책입니다.'}
-                </Text>
-            </View>
-            <TouchableOpacity style={styles.actionBtn}>
-                <Ionicons name="chevron-forward" size={20} color="#ccc" />
+                <Ionicons name="chevron-forward" size={16} color="#DDD" />
             </TouchableOpacity>
-        </View>
-    );
+        );
+    };
 
     return (
         <SafeAreaView style={styles.container}>
-            {/* Header */}
+            {/* Minimal Header */}
             <View style={styles.header}>
-                <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backButton}>
-                    <Ionicons name="arrow-back" size={24} color="#333" />
+                <TouchableOpacity onPress={() => navigation.goBack()} style={styles.headerBtn}>
+                    <Ionicons name="close-outline" size={28} color="#333" />
                 </TouchableOpacity>
-                <Text style={styles.headerTitle}>음식 검색</Text>
-                <View style={{ width: 24 }} />
+                <Text style={styles.headerTitle}>검색</Text>
+                <View style={{ width: 40 }} />
             </View>
 
-            {/* Search Bar */}
-            <View style={styles.searchContainer}>
-                <View style={styles.searchBar}>
-                    <Ionicons name="search" size={20} color="#999" />
-                    <TextInput
-                        style={styles.input}
-                        placeholder="음식 이름을 입력하세요..."
-                        value={query}
-                        onChangeText={(text) => {
-                            setQuery(text);
-                            setIsSearchingAI(false); // Reset AI mode on typing
-                        }}
-                        placeholderTextColor="#999"
-                        returnKeyType="search"
-                        onSubmitEditing={() => query && results.length === 0 && handleAISearch()}
-                    />
-                    {query.length > 0 && (
-                        <TouchableOpacity onPress={() => {
-                            setQuery('');
-                            setIsSearchingAI(false);
-                        }}>
-                            <Ionicons name="close-circle" size={20} color="#ccc" />
-                        </TouchableOpacity>
-                    )}
-                </View>
+            {/* Premium Search Input */}
+            <View style={styles.searchBox}>
+                <Ionicons name="search" size={20} color={THEME_COLOR} />
+                <TextInput
+                    style={styles.input}
+                    placeholder="무엇이 궁금하신가요?"
+                    autoFocus={true}
+                    value={query}
+                    onChangeText={(text) => {
+                        setQuery(text);
+                        setIsSearchingAI(false);
+                    }}
+                    placeholderTextColor="#BBB"
+                    returnKeyType="search"
+                    onSubmitEditing={() => query && results.length === 0 && handleAISearch()}
+                />
             </View>
 
-            {/* Filter Chips (Hide during AI search for simplicity) */}
-            {!isSearchingAI && results.length > 0 && !results[0].reason && (
-                <View style={styles.filterRow}>
+            {/* Simplified Filter */}
+            {!isSearchingAI && (
+                <View style={styles.filterBar}>
                     {['all', 'beneficial', 'harmful'].map((f) => (
                         <TouchableOpacity
                             key={f}
-                            style={[styles.filterChip, filter === f && styles.activeFilterChip]}
+                            style={[styles.filterBtn, filter === f && styles.activeFilterBtn]}
                             onPress={() => setFilter(f as any)}
                         >
                             <Text style={[styles.filterText, filter === f && styles.activeFilterText]}>
@@ -164,38 +179,32 @@ export default function SearchScreen({ navigation }: Props) {
                 </View>
             )}
 
-            {/* AI Search CTA */}
+            {/* AI Search CTA - More Integrated Design */}
             {query.length > 0 && !isSearchingAI && (
-                <TouchableOpacity style={styles.aiSearchBtn} onPress={handleAISearch}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
-                        <Text style={{ fontSize: 20, marginRight: 10 }}>✨</Text>
-                        <View>
-                            <Text style={styles.aiSearchBtnText}>"{query}" AI에게 자세히 물어보기</Text>
-                            <Text style={styles.aiSearchSubtext}>체질별 맞춤 분석 결과를 제공합니다</Text>
-                        </View>
-                    </View>
+                <TouchableOpacity style={styles.aiButton} onPress={handleAISearch}>
+                    <Ionicons name="sparkles" size={18} color="#000" />
+                    <Text style={styles.aiButtonText}>AI 정밀 분석 받기</Text>
                 </TouchableOpacity>
             )}
 
-            {/* Results List */}
             {isSearchingAI ? (
-                <View style={styles.loadingContainer}>
-                    <ActivityIndicator size="large" color={THEME_COLOR} />
-                    <Text style={styles.loadingText}>AI가 '{query}'에 대해 분석 중입니다...{'\n'}잠시만 기다려주세요.</Text>
+                <View style={styles.loadingBox}>
+                    <ActivityIndicator size="small" color={THEME_COLOR} />
+                    <Text style={styles.loadingText}>AI가 분석 중...</Text>
                 </View>
             ) : (
                 <FlatList
                     data={results}
                     renderItem={renderItem}
-                    keyExtractor={(item, index) => item.name + index} // item.name might duplicate in AI search
+                    keyExtractor={(item, index) => item.name + index}
                     contentContainerStyle={styles.list}
-                    ListEmptyComponent={
-                        <View style={styles.emptyContainer}>
-                            <Ionicons name="search-outline" size={64} color="#ddd" />
-                            <Text style={styles.emptyText}>
-                                {query ? '검색 결과가 없습니다.\n위의 AI 버튼을 눌러보세요!' : '궁금한 음식 이름을 입력하세요.'}
+                    showsVerticalScrollIndicator={false}
+                    ListHeaderComponent={
+                        results.length > 0 ? (
+                            <Text style={styles.listHeading}>
+                                {query ? `'${query}' 결과` : '추천 음식'}
                             </Text>
-                        </View>
+                        ) : null
                     }
                 />
             )}
@@ -206,94 +215,104 @@ export default function SearchScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: '#FAFAFA',
+        backgroundColor: '#fff',
     },
     header: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
         paddingHorizontal: 20,
-        paddingVertical: 16,
-        backgroundColor: '#fff',
+        paddingVertical: 12,
     },
-    backButton: {
+    headerBtn: {
         padding: 4,
     },
     headerTitle: {
-        fontSize: 18,
+        fontSize: 17,
         fontWeight: '700',
-        color: '#333',
     },
-    searchContainer: {
-        paddingHorizontal: 20,
-        paddingBottom: 12,
-        backgroundColor: '#fff',
-    },
-    searchBar: {
+    searchBox: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: '#F5F5F5',
-        borderRadius: 12,
-        paddingHorizontal: 12,
-        height: 48,
+        marginHorizontal: 20,
+        paddingVertical: 12,
+        borderBottomWidth: 1.5,
+        borderBottomColor: '#F0F0F0',
+        marginBottom: 16,
     },
     input: {
         flex: 1,
-        fontSize: 16,
-        color: '#333',
-        marginLeft: 8,
+        fontSize: 18,
+        fontWeight: '600',
+        marginLeft: 12,
+        color: '#000',
     },
-    filterRow: {
+    filterBar: {
         flexDirection: 'row',
         paddingHorizontal: 20,
-        paddingVertical: 8,
-        gap: 8,
+        marginBottom: 20,
+        gap: 10,
     },
-    filterChip: {
-        paddingVertical: 6,
+    filterBtn: {
         paddingHorizontal: 16,
-        borderRadius: 20,
-        backgroundColor: '#fff',
-        borderWidth: 1,
-        borderColor: '#E0E0E0',
+        paddingVertical: 8,
+        borderRadius: 12,
+        backgroundColor: '#F8F8F8',
     },
-    activeFilterChip: {
-        backgroundColor: '#333',
-        borderColor: '#333',
+    activeFilterBtn: {
+        backgroundColor: '#000',
     },
     filterText: {
-        fontSize: 14,
-        color: '#666',
+        fontSize: 13,
         fontWeight: '600',
+        color: '#888',
     },
     activeFilterText: {
         color: '#fff',
     },
+    aiButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: THEME_COLOR,
+        marginHorizontal: 20,
+        padding: 14,
+        borderRadius: 16,
+        marginBottom: 20,
+    },
+    aiButtonText: {
+        fontSize: 15,
+        fontWeight: '800',
+        marginLeft: 8,
+    },
     list: {
-        padding: 20,
-        paddingTop: 8,
+        paddingHorizontal: 20,
+        paddingBottom: 40,
+    },
+    listHeading: {
+        fontSize: 14,
+        fontWeight: '800',
+        color: '#999',
+        marginBottom: 20,
+        letterSpacing: 0.5,
     },
     card: {
         flexDirection: 'row',
+        alignItems: 'center',
+        marginBottom: 16,
         backgroundColor: '#fff',
-        borderRadius: 16,
-        padding: 16,
-        marginBottom: 12,
-        alignItems: 'center',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.05,
-        shadowRadius: 8,
-        elevation: 2,
     },
-    cardImagePlaceholder: {
-        width: 56,
-        height: 56,
-        borderRadius: 12,
-        backgroundColor: '#F5F5F5',
-        justifyContent: 'center',
-        alignItems: 'center',
+    cardImageContainer: {
+        width: 52,
+        height: 52,
+        borderRadius: 14,
+        overflow: 'hidden',
         marginRight: 16,
+        backgroundColor: '#F5F5F5',
+    },
+    cardImage: {
+        width: '100%',
+        height: '100%',
     },
     cardContent: {
         flex: 1,
@@ -301,74 +320,30 @@ const styles = StyleSheet.create({
     cardTitle: {
         fontSize: 16,
         fontWeight: '700',
-        color: '#333',
+        color: '#000',
         marginBottom: 4,
     },
     cardMetaRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        marginBottom: 6,
     },
     statusBadge: {
-        paddingVertical: 4,
-        paddingHorizontal: 8,
-        borderRadius: 8,
+        alignSelf: 'flex-start',
+        paddingHorizontal: 6,
+        paddingVertical: 2,
+        borderRadius: 6,
     },
     statusText: {
-        fontSize: 12,
-        fontWeight: '700',
-    },
-    cardDesc: {
-        fontSize: 12,
-        color: '#888',
-    },
-    actionBtn: {
-        padding: 8,
-    },
-    emptyContainer: {
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginTop: 80,
-    },
-    emptyText: {
-        marginTop: 16,
-        fontSize: 16,
-        color: '#999',
-        textAlign: 'center',
-        lineHeight: 24,
-    },
-    aiSearchBtn: {
-        backgroundColor: '#13ecb6',
-        marginHorizontal: 20,
-        marginBottom: 15,
-        padding: 16,
-        borderRadius: 16,
-        alignItems: 'center',
-        shadowColor: '#13ecb6',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.3,
-        shadowRadius: 8,
-        elevation: 5,
-    },
-    aiSearchBtnText: {
-        color: '#000',
+        fontSize: 10,
         fontWeight: '800',
-        fontSize: 16,
     },
-    aiSearchSubtext: {
-        color: 'rgba(0,0,0,0.6)',
-        fontSize: 12,
-        fontWeight: '500',
-    },
-    loadingContainer: {
-        marginTop: 40,
+    loadingBox: {
+        padding: 40,
         alignItems: 'center',
     },
     loadingText: {
-        marginTop: 16,
-        color: '#666',
+        marginTop: 12,
         fontSize: 14,
-        textAlign: 'center',
-        lineHeight: 20,
-    }
+        color: '#999',
+    },
 });

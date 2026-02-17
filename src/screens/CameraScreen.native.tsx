@@ -4,22 +4,26 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { RootStackParamList } from '../types';
+import { RootStackParamList, MealRecord } from '../types';
 import { DIET_DATA, CONSTITUTIONS } from '../data';
 import * as FileSystem from 'expo-file-system/legacy';
 import { GeminiService } from '../services/GeminiService';
+import { useUser } from '../contexts/UserContext';
+import { StorageService } from '../services/StorageService';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Camera'>;
 
 const THEME_COLOR = '#13ecb6';
 
 export default function CameraScreen({ navigation }: Props) {
+    const { constitution: myConstitution } = useUser();
     const [permission, requestPermission] = useCameraPermissions();
     const [facing, setFacing] = useState<'back' | 'front'>('back');
     const [analyzing, setAnalyzing] = useState(false);
-    const [scanMode, setScanMode] = useState<'individual' | 'menu' | 'table'>('individual');
+    const [loadingProgress, setLoadingProgress] = useState(0);
+    const [loadingMessage, setLoadingMessage] = useState('분석 준비 중...');
+    const [scanMode, setScanMode] = useState<'individual' | 'menu' | 'table' | 'ingredients'>('individual');
     const [result, setResult] = useState<{ analysis: any[]; overallTip: string } | null>(null);
     const cameraRef = useRef<CameraView>(null);
 
@@ -51,7 +55,7 @@ export default function CameraScreen({ navigation }: Props) {
             try {
                 const photo = await cameraRef.current.takePictureAsync();
                 if (photo) {
-                    takeAndAnalyze(photo.uri);
+                    await takeAndAnalyze(photo.uri);
                 }
             } catch (e) {
                 console.error(e);
@@ -74,8 +78,11 @@ export default function CameraScreen({ navigation }: Props) {
 
     const takeAndAnalyze = async (uri: string) => {
         setAnalyzing(true);
+        setLoadingProgress(0);
+        setLoadingMessage('이미지 처리 중...');
+
         try {
-            const savedConstitution = await AsyncStorage.getItem('user_constitution');
+            const savedConstitution = myConstitution;
             if (!savedConstitution) {
                 Alert.alert('프로필 없음', '홈 화면에서 먼저 체질을 설정해주세요.');
                 return;
@@ -86,18 +93,33 @@ export default function CameraScreen({ navigation }: Props) {
                 throw new Error("이미지 처리 라이브러리(expo-file-system)가 설치되지 않았거나 로드되지 않았습니다. 터미널에서 'npx expo install expo-file-system'을 실행해 주세요.");
             }
 
+            setLoadingProgress(20);
+            setLoadingMessage('이미지 변환 중...');
             console.log(`[CameraScreen] Reading image from: ${uri}`);
             // Use 'base64' string literal directly to avoid EncodingType.Base64 undefined error
             const base64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' as any });
 
+            setLoadingProgress(40);
+            setLoadingMessage('AI 분석 시작...');
+            await new Promise(resolve => setTimeout(resolve, 500)); // UX를 위한 짧은 딜레이
+
+            setLoadingProgress(60);
+            setLoadingMessage('음식 인식 중...');
             console.log(`[CameraScreen] Sending for analysis. Mode: ${scanMode}`);
             const response = await GeminiService.analyzeImage(base64, savedConstitution, scanMode);
+
+            setLoadingProgress(90);
+            setLoadingMessage('분석 완료!');
+            await new Promise(resolve => setTimeout(resolve, 300));
+
+            setLoadingProgress(100);
             setResult(response);
         } catch (e: any) {
             console.error("🔴 Analysis Error:", e);
             Alert.alert('분석 실패', e.message || 'AI 분석 중 오류가 발생했습니다.');
         } finally {
             setAnalyzing(false);
+            setLoadingProgress(0);
         }
     };
 
@@ -115,7 +137,16 @@ export default function CameraScreen({ navigation }: Props) {
                         <View style={[styles.corner, styles.tr]} />
                         <View style={[styles.corner, styles.bl]} />
                         <View style={[styles.corner, styles.br]} />
-                        {analyzing && <ActivityIndicator size="large" color={THEME_COLOR} />}
+                        {analyzing && (
+                            <View style={styles.loadingContainer}>
+                                <ActivityIndicator size="large" color={THEME_COLOR} />
+                                <Text style={styles.loadingMessage}>{loadingMessage}</Text>
+                                <View style={styles.progressBarContainer}>
+                                    <View style={[styles.progressBar, { width: `${loadingProgress}%` }]} />
+                                </View>
+                                <Text style={styles.progressText}>{loadingProgress}%</Text>
+                            </View>
+                        )}
                     </View>
                     <SafeAreaView style={styles.overlay}>
                         {/* Header Controls */}
@@ -149,6 +180,12 @@ export default function CameraScreen({ navigation }: Props) {
                                     onPress={() => setScanMode('table')}
                                 >
                                     <Text style={[styles.modeBtnText, scanMode === 'table' && styles.activeModeText]}>상차림</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                    style={[styles.modeBtn, scanMode === 'ingredients' && styles.activeMode]}
+                                    onPress={() => setScanMode('ingredients')}
+                                >
+                                    <Text style={[styles.modeBtnText, scanMode === 'ingredients' && styles.activeModeText]}>성분표</Text>
                                 </TouchableOpacity>
                             </View>
                             <View style={styles.controlRow}>
@@ -185,7 +222,16 @@ export default function CameraScreen({ navigation }: Props) {
                             <View style={[styles.corner, styles.tr]} />
                             <View style={[styles.corner, styles.bl]} />
                             <View style={[styles.corner, styles.br]} />
-                            {analyzing && <ActivityIndicator size="large" color={THEME_COLOR} style={{ marginTop: 100 }} />}
+                            {analyzing && (
+                                <View style={styles.loadingContainer}>
+                                    <ActivityIndicator size="large" color={THEME_COLOR} />
+                                    <Text style={styles.loadingMessage}>{loadingMessage}</Text>
+                                    <View style={styles.progressBarContainer}>
+                                        <View style={[styles.progressBar, { width: `${loadingProgress}%` }]} />
+                                    </View>
+                                    <Text style={styles.progressText}>{loadingProgress}%</Text>
+                                </View>
+                            )}
                         </View>
 
                         {/* Bottom Controls */}
@@ -208,6 +254,12 @@ export default function CameraScreen({ navigation }: Props) {
                                     onPress={() => setScanMode('table')}
                                 >
                                     <Text style={[styles.modeBtnText, scanMode === 'table' && styles.activeModeText]}>상차림</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                    style={[styles.modeBtn, scanMode === 'ingredients' && styles.activeMode]}
+                                    onPress={() => setScanMode('ingredients')}
+                                >
+                                    <Text style={[styles.modeBtnText, scanMode === 'ingredients' && styles.activeModeText]}>성분표</Text>
                                 </TouchableOpacity>
                             </View>
                             <View style={styles.controlRow}>
@@ -491,5 +543,47 @@ const styles = StyleSheet.create({
     permBtnText: {
         color: '#fff',
         fontWeight: 'bold',
-    }
+    },
+
+    // 로딩 UI 스타일
+    loadingContainer: {
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(0, 0, 0, 0.7)',
+        padding: 30,
+        borderRadius: 20,
+        minWidth: 200,
+    },
+    loadingMessage: {
+        color: THEME_COLOR,
+        fontSize: 16,
+        fontWeight: '700',
+        marginTop: 16,
+        textAlign: 'center',
+    },
+    loadingTime: {
+        color: '#fff',
+        fontSize: 14,
+        marginTop: 8,
+        opacity: 0.8,
+    },
+    progressBarContainer: {
+        width: 180,
+        height: 6,
+        backgroundColor: 'rgba(255, 255, 255, 0.2)',
+        borderRadius: 3,
+        marginTop: 16,
+        overflow: 'hidden',
+    },
+    progressBar: {
+        height: '100%',
+        backgroundColor: THEME_COLOR,
+        borderRadius: 3,
+    },
+    progressText: {
+        color: '#fff',
+        fontSize: 12,
+        marginTop: 8,
+        fontWeight: '600',
+    },
 });

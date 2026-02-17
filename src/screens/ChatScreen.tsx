@@ -2,11 +2,11 @@ import React, { useState, useRef, useEffect } from 'react';
 import { View, Text, TextInput, FlatList, StyleSheet, TouchableOpacity, KeyboardAvoidingView, Platform, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../types';
-import { DIET_DATA, CONSTITUTIONS } from '../data';
+import { CONSTITUTIONS } from '../data';
 import { GeminiService } from '../services/GeminiService';
+import { useUser } from '../contexts/UserContext';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 
@@ -20,22 +20,15 @@ interface Message {
 }
 
 export default function ChatScreen({ navigation }: Props) {
+    const { constitution: myConstitution } = useUser();
     const [messages, setMessages] = useState<Message[]>([]);
     const [input, setInput] = useState('');
     const [loading, setLoading] = useState(false);
     const flatListRef = useRef<FlatList>(null);
-    const [myConstitution, setMyConstitution] = useState<string | null>(null);
 
     useEffect(() => {
-        loadConstitution();
-    }, []);
-
-    const loadConstitution = async () => {
-        const saved = await AsyncStorage.getItem('user_constitution');
-        setMyConstitution(saved);
-
         // Initial welcome message
-        const constitutionName = saved ? CONSTITUTIONS.find(c => c.key === saved)?.name : '회원';
+        const constitutionName = myConstitution ? CONSTITUTIONS.find(c => c.key === myConstitution)?.name : '회원';
         const welcomeMsg: Message = {
             id: 'welcome',
             text: `안녕하세요, ${constitutionName}님.\n8체질 전문 상담사입니다. 무엇이 궁금하신가요?`,
@@ -43,7 +36,7 @@ export default function ChatScreen({ navigation }: Props) {
             timestamp: Date.now(),
         };
         setMessages([welcomeMsg]);
-    };
+    }, [myConstitution]);
 
     const sendMessage = async () => {
         if (!input.trim()) return;

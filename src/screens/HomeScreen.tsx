@@ -1,13 +1,14 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { View, Text, TouchableOpacity, FlatList, StyleSheet, ScrollView, Image, ActivityIndicator, Alert } from 'react-native';
+import React, { useState } from 'react';
+import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Dimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from '@react-navigation/native';
+import { Ionicons } from '@expo/vector-icons';
 import { RootStackParamList } from '../types';
 import { CONSTITUTIONS, DIET_DATA } from '../data';
 import { GeminiService } from '../services/GeminiService';
+import { useUser } from '../contexts/UserContext';
 
 type HomeScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Home'>;
 
@@ -15,75 +16,30 @@ interface Props {
     navigation: HomeScreenNavigationProp;
 }
 
-const THEME_COLOR = '#13ecb6'; // Stitch Custom Color
+const { width, height } = Dimensions.get('window');
+const THEME_COLOR = '#13ecb6';
 
 export default function HomeScreen({ navigation }: Props) {
-    const [loading, setLoading] = useState(true);
-    const [myConstitutionKey, setMyConstitutionKey] = useState<string | null>(null);
-    const [recommendation, setRecommendation] = useState<{ foodName: string; reason: string } | null>(null);
-
-    const loadConstitution = async () => {
-        try {
-            const saved = await AsyncStorage.getItem('user_constitution');
-            setMyConstitutionKey(saved);
-
-            if (saved) {
-                // Try to load cached recommendation first
-                const today = new Date().toISOString().split('T')[0];
-                const cachedRec = await AsyncStorage.getItem(`cached_rec_${saved}`);
-                if (cachedRec) {
-                    const parsed = JSON.parse(cachedRec);
-                    if (parsed.date === today) {
-                        console.log(`[HomeScreen] Using cached recommendation for ${saved}`);
-                        setRecommendation(parsed.data);
-                        setLoading(false);
-                        return;
-                    }
-                }
-
-                console.log(`[HomeScreen] Fetching fresh recommendation for: ${saved}`);
-                // Fetch AI Recommendation
-                const res = await GeminiService.getDailyRecommendation(saved);
-                console.log(`[HomeScreen] Recommendation received:`, res);
-                setRecommendation(res);
-
-                // Cache it
-                await AsyncStorage.setItem(`cached_rec_${saved}`, JSON.stringify({
-                    date: today,
-                    data: res
-                }));
-            }
-        } catch (e) {
-            console.error('Failed to load constitution', e);
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    useFocusEffect(
-        useCallback(() => {
-            loadConstitution();
-        }, [])
-    );
+    const { constitution: myConstitutionKey, setConstitution, isLoading: loading } = useUser();
+    const [searchText, setSearchText] = useState('');
 
     const saveConstitution = async (key: string) => {
         try {
-            await AsyncStorage.setItem('user_constitution', key);
-            setMyConstitutionKey(key);
+            await setConstitution(key);
         } catch (e) {
             Alert.alert('Error', 'Failed to save constitution.');
         }
     };
 
     const renderSelectionScreen = () => (
-        <ScrollView contentContainerStyle={styles.selectionContainer}>
-            <Text style={styles.selectionTitle}>Welcome</Text>
-            <Text style={styles.selectionSubtitle}>나의 체질을 선택해주세요</Text>
+        <View style={styles.selectionContainer}>
+            <Text style={styles.selectionTitle}>8체질 다이어트</Text>
+            <Text style={styles.selectionSubtitle}>당신의 체질을 선택해주세요</Text>
             <View style={styles.grid}>
                 {CONSTITUTIONS.map((item) => (
                     <TouchableOpacity
                         key={item.key}
-                        style={[styles.selectionCard, { borderColor: item.color }]}
+                        style={[styles.selectionCard, { borderColor: item.color + '40' }]}
                         onPress={() => saveConstitution(item.key)}
                     >
                         <View style={[styles.circle, { backgroundColor: item.color }]} />
@@ -91,104 +47,106 @@ export default function HomeScreen({ navigation }: Props) {
                     </TouchableOpacity>
                 ))}
             </View>
-        </ScrollView>
+        </View>
     );
 
     const renderDashboard = () => {
-        const myInfo = CONSTITUTIONS.find(c => c.key === myConstitutionKey);
-        const myDiet = myConstitutionKey ? DIET_DATA[myConstitutionKey] : null;
-
-        // Random "Today's Power Foods" from beneficial list
-        const powerFoods = myDiet ? myDiet.beneficial.slice(0, 4) : [];
+        const myInfo = CONSTITUTIONS.find((c) => c.key === myConstitutionKey);
 
         return (
-            <ScrollView contentContainerStyle={styles.dashboardContainer} showsVerticalScrollIndicator={false}>
-                {/* Header Section */}
-                <View style={styles.headerSection}>
+            <View style={styles.dashboardContainer}>
+                {/* Header */}
+                <View style={styles.header}>
                     <View>
-                        <Text style={styles.welcomeText}>환영합니다,</Text>
-                        <Text style={styles.userText}>{myInfo?.name}</Text>
+                        <Text style={styles.greeting}>안녕하세요 👋</Text>
+                        <Text style={styles.constitutionName}>{myInfo?.name || '체질을 선택하세요'}</Text>
                     </View>
-                    <TouchableOpacity onPress={() => setMyConstitutionKey(null)} style={styles.changeProfileBtn}>
-                        <Text style={styles.changeProfileText}>변경</Text>
+                    <TouchableOpacity onPress={() => saveConstitution('')}>
+                        <Ionicons name="person-circle-outline" size={32} color="#333" />
                     </TouchableOpacity>
                 </View>
 
-                {/* AI Scanner CTA (Main Feature) */}
+                {/* 1. Main AI Scan Hero Area */}
                 <TouchableOpacity
-                    style={styles.aiScannerCard}
+                    style={styles.heroSection}
+                    activeOpacity={0.9}
                     onPress={() => navigation.navigate('Camera')}
                 >
-                    <View style={styles.scannerContent}>
-                        <Text style={styles.scannerBadge}>AI CAMERA</Text>
-                        <Text style={styles.scannerTitle}>음식 스캐너</Text>
-                        <Text style={styles.scannerSubtitle}>사진을 찍으면 체질 적합도를 분석해드립니다.</Text>
+                    <View style={styles.heroHeader}>
+                        <View style={styles.heroBadge}>
+                            <Text style={styles.heroBadgeText}>CORE FEATURE</Text>
+                        </View>
+                        <Ionicons name="sparkles" size={18} color={THEME_COLOR} />
                     </View>
-                    <View style={styles.scannerIcon}>
-                        <Text style={{ fontSize: 40 }}>📸</Text>
+
+                    <View style={styles.scanHeroContent}>
+                        <View style={styles.scanHeroText}>
+                            <Text style={styles.heroTitle}>AI 식단 스캔</Text>
+                            <Text style={styles.heroDescription}>
+                                음식 사진을 찍으면 당신의 {"\n"}
+                                {myInfo?.name || '체질'}에 맞는지 분석해 드려요.
+                            </Text>
+                        </View>
+                        <View style={styles.scanIconWrapper}>
+                            <Ionicons name="camera" size={48} color={THEME_COLOR} />
+                        </View>
+                    </View>
+
+                    <View style={styles.heroDivider} />
+
+                    <View style={styles.scanActionRow}>
+                        <Text style={styles.scanActionText}>지금 바로 분석 시작하기</Text>
+                        <Ionicons name="chevron-forward" size={16} color={THEME_COLOR} />
                     </View>
                 </TouchableOpacity>
 
-                {/* Quick Actions Row */}
-                <View style={styles.quickActionsRow}>
-                    <TouchableOpacity
-                        style={[styles.quickActionCard, { backgroundColor: '#E0F7FA' }]}
-                        onPress={() => navigation.navigate('Search')}
-                    >
-                        <Text style={styles.quickActionIcon}>🔍</Text>
-                        <Text style={styles.quickActionText}>음식 검색</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                        style={[styles.quickActionCard, { backgroundColor: '#E8F5E9' }]}
-                        onPress={() => navigation.navigate('Detail', { constitution: myConstitutionKey! })}
-                    >
-                        <Text style={styles.quickActionIcon}>📖</Text>
-                        <Text style={styles.quickActionText}>가이드</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                        style={[styles.quickActionCard, { backgroundColor: '#F3E5F5' }]}
-                        onPress={() => navigation.navigate('Chat')}
-                    >
-                        <Text style={styles.quickActionIcon}>💬</Text>
-                        <Text style={styles.quickActionText}>AI 상담</Text>
-                    </TouchableOpacity>
-                </View>
-
-                {/* Today's Power Foods (AI Recommended) */}
-                <View style={styles.sectionContainer}>
-                    <Text style={styles.sectionTitle}>오늘의 AI 추천 메뉴 👨‍🍳</Text>
-
-                    {recommendation ? (
-                        <View style={styles.recommendationCard}>
-                            <View style={styles.recommendationHeader}>
-                                <Text style={{ fontSize: 30, marginRight: 10 }}>🍽️</Text>
-                                <View>
-                                    <Text style={styles.recommendationName}>{recommendation.foodName}</Text>
-                                    <Text style={styles.recommendationSub}>{new Date().getHours() < 11 ? "아침" : new Date().getHours() > 15 ? "저녁" : "점심"} 추천</Text>
-                                </View>
+                {/* 2. Quick Menu - 2x2 그리드 */}
+                <View style={styles.menuGrid}>
+                    <View style={styles.menuRow}>
+                        <TouchableOpacity
+                            style={styles.menuItem}
+                            onPress={() => navigation.navigate('Detail', { constitution: myConstitutionKey! })}
+                        >
+                            <View style={[styles.menuIconBg, { backgroundColor: '#F0F9FF' }]}>
+                                <Ionicons name="book-outline" size={40} color="#0EA5E9" />
                             </View>
-                            <Text style={styles.recommendationReason}>"{recommendation.reason}"</Text>
-                        </View>
-                    ) : (
-                        <View style={styles.loadingRecommendation}>
-                            <ActivityIndicator size="small" color={THEME_COLOR} />
-                            <Text style={{ marginLeft: 10, color: '#999' }}>AI가 메뉴를 고르고 있습니다...</Text>
-                        </View>
-                    )}
-                </View>
+                            <Text style={styles.menuText}>체질 가이드</Text>
+                        </TouchableOpacity>
 
-                {/* Stats / Info Card */}
-                <View style={styles.infoCard}>
-                    <Text style={styles.infoTitle}>체질 건강 팁</Text>
-                    <Text style={styles.infoText}>
-                        {myInfo?.description} {'\n'}
-                        {myInfo?.tip}
-                    </Text>
-                </View>
+                        <TouchableOpacity
+                            style={styles.menuItem}
+                            onPress={() => navigation.navigate('Search')}
+                        >
+                            <View style={[styles.menuIconBg, { backgroundColor: '#F0FDF4' }]}>
+                                <Ionicons name="search-outline" size={40} color="#22C55E" />
+                            </View>
+                            <Text style={styles.menuText}>음식 검색</Text>
+                        </TouchableOpacity>
+                    </View>
 
-            </ScrollView>
+                    <View style={styles.menuRow}>
+                        <TouchableOpacity
+                            style={styles.menuItem}
+                            onPress={() => navigation.navigate('Chat')}
+                        >
+                            <View style={[styles.menuIconBg, { backgroundColor: '#FDF2F8' }]}>
+                                <Ionicons name="chatbubbles-outline" size={40} color="#EC4899" />
+                            </View>
+                            <Text style={styles.menuText}>AI 상담</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                            style={styles.menuItem}
+                            onPress={() => navigation.navigate('History')}
+                        >
+                            <View style={[styles.menuIconBg, { backgroundColor: '#FFF7ED' }]}>
+                                <Ionicons name="fitness-outline" size={40} color="#F97316" />
+                            </View>
+                            <Text style={styles.menuText}>기록</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </View>
         );
     };
 
@@ -211,248 +169,182 @@ export default function HomeScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: '#FAFAFA',
+        backgroundColor: '#fff',
     },
     loadingContainer: {
         flex: 1,
         justifyContent: 'center',
         alignItems: 'center',
     },
-    // Selection Screen Styles
+    // Selection Screen
     selectionContainer: {
-        padding: 24,
+        flex: 1,
+        padding: 32,
+        justifyContent: 'space-between',
     },
     selectionTitle: {
-        fontSize: 28,
-        fontWeight: '800',
-        color: '#333',
+        fontSize: 32,
+        fontWeight: '900',
+        color: '#000',
         marginBottom: 8,
     },
     selectionSubtitle: {
         fontSize: 16,
         color: '#666',
-        marginBottom: 24,
+        marginBottom: 40,
     },
     grid: {
         flexDirection: 'row',
         flexWrap: 'wrap',
-        gap: 12,
         justifyContent: 'space-between',
     },
     selectionCard: {
-        width: '48%',
-        backgroundColor: '#fff',
-        borderRadius: 16,
-        padding: 20,
+        width: '47%',
+        backgroundColor: '#F9F9F9',
+        borderRadius: 24,
+        padding: 24,
         alignItems: 'center',
-        justifyContent: 'center',
-        borderWidth: 2,
+        borderWidth: 1.5,
+        marginBottom: 20,
         aspectRatio: 1,
-        marginBottom: 12,
+        justifyContent: 'center',
     },
     circle: {
-        width: 40,
-        height: 40,
-        borderRadius: 20,
-        marginBottom: 12,
-        opacity: 0.3,
+        width: 12,
+        height: 12,
+        borderRadius: 6,
+        marginBottom: 16,
     },
     selectionCardText: {
-        fontSize: 15,
-        fontWeight: '600',
+        fontSize: 16,
+        fontWeight: '700',
         color: '#333',
         textAlign: 'center',
     },
-
-    // Dashboard Styles
+    // Dashboard
     dashboardContainer: {
-        padding: 20,
+        flex: 1,
+        paddingHorizontal: 20,
+        paddingTop: 12,
+        justifyContent: 'space-between',
     },
-    headerSection: {
+    header: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'flex-start',
+        marginBottom: 16,
+    },
+    greeting: {
+        fontSize: 16,
+        color: '#999',
+        fontWeight: '500',
+    },
+    constitutionName: {
+        fontSize: 28,
+        fontWeight: '800',
+        color: '#000',
+    },
+    heroSection: {
+        backgroundColor: '#111',
+        borderRadius: 32,
+        padding: 24,
+        marginBottom: 32,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 10 },
+        shadowOpacity: 0.2,
+        shadowRadius: 20,
+        elevation: 10,
+    },
+    heroHeader: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
-        marginBottom: 24,
+        marginBottom: 20,
     },
-    welcomeText: {
-        fontSize: 16,
-        color: '#666',
-        marginBottom: 4,
-    },
-    userText: {
-        fontSize: 24,
-        fontWeight: '800',
-        color: '#333',
-    },
-    changeProfileBtn: {
+    heroBadge: {
+        backgroundColor: 'rgba(255,255,255,0.1)',
         paddingVertical: 6,
         paddingHorizontal: 12,
-        backgroundColor: '#F0F0F0',
-        borderRadius: 20,
+        borderRadius: 12,
     },
-    changeProfileText: {
-        fontSize: 12,
-        color: '#666',
-        fontWeight: '600',
+    heroBadgeText: {
+        color: THEME_COLOR,
+        fontSize: 10,
+        fontWeight: '800',
+        letterSpacing: 1,
     },
-    aiScannerCard: {
-        backgroundColor: '#000', // Dark card for contrast
-        borderRadius: 24,
-        padding: 24,
+    heroTitle: {
+        color: '#fff',
+        fontSize: 28,
+        fontWeight: '900',
+        marginBottom: 8,
+    },
+    heroDescription: {
+        color: '#aaa',
+        fontSize: 14,
+        lineHeight: 22,
+    },
+    scanHeroContent: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
-        marginBottom: 24,
-        shadowColor: THEME_COLOR,
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.3,
-        shadowRadius: 10,
-        elevation: 8,
+        marginVertical: 12,
     },
-    scannerContent: {
+    scanHeroText: {
         flex: 1,
     },
-    scannerBadge: {
+    scanIconWrapper: {
+        width: 80,
+        height: 80,
+        backgroundColor: 'rgba(19, 236, 182, 0.1)',
+        borderRadius: 40,
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    scanActionRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+    },
+    scanActionText: {
         color: THEME_COLOR,
-        fontSize: 12,
+        fontSize: 14,
         fontWeight: '700',
-        marginBottom: 8,
-        letterSpacing: 1,
     },
-    scannerTitle: {
-        color: '#fff',
-        fontSize: 22,
-        fontWeight: '800',
-        marginBottom: 6,
-    },
-    scannerSubtitle: {
-        color: '#ccc',
-        fontSize: 13,
-        lineHeight: 18,
-    },
-    scannerIcon: {
-        width: 60,
-        height: 60,
+    heroDivider: {
+        height: 1,
         backgroundColor: 'rgba(255,255,255,0.1)',
+        marginVertical: 20,
+    },
+    menuGrid: {
+        marginBottom: 10,
+    },
+    menuRow: {
+        flexDirection: 'row',
+        justifyContent: 'space-around',
+        marginBottom: 12,
+    },
+    menuItem: {
+        alignItems: 'center',
+        width: width * 0.42,
+        backgroundColor: '#FAFAFA',
+        paddingVertical: 20,
+        borderRadius: 20,
+        borderWidth: 1,
+        borderColor: '#E5E5E5',
+    },
+    menuIconBg: {
+        width: 76,
+        height: 76,
         borderRadius: 30,
         justifyContent: 'center',
         alignItems: 'center',
-        marginLeft: 16,
+        marginBottom: 10,
     },
-    quickActionsRow: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        marginBottom: 24,
-        gap: 12,
-    },
-    quickActionCard: {
-        flex: 1,
-        padding: 16,
-        borderRadius: 16,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    quickActionIcon: {
-        fontSize: 24,
-        marginBottom: 8,
-    },
-    quickActionText: {
-        fontSize: 14,
-        fontWeight: '600',
-        color: '#333',
-    },
-    sectionContainer: {
-        marginBottom: 24,
-    },
-    sectionTitle: {
-        fontSize: 18,
-        fontWeight: '700',
-        color: '#333',
-        marginBottom: 16,
-    },
-    powerFoodsList: {
-        gap: 12,
-        paddingRight: 16,
-    },
-    powerFoodCard: {
-        backgroundColor: '#fff',
-        padding: 16,
-        borderRadius: 16,
-        alignItems: 'center',
-        width: 100,
-        borderWidth: 1,
-        borderColor: '#F0F0F0',
-    },
-    powerFoodIconBg: {
-        width: 40,
-        height: 40,
-        backgroundColor: '#F5F5F5',
-        borderRadius: 20,
-        justifyContent: 'center',
-        alignItems: 'center',
-        marginBottom: 12,
-    },
-    powerFoodText: {
-        fontSize: 14,
-        fontWeight: '600',
-        color: '#333',
+    menuText: {
+        fontSize: 17,
+        fontWeight: '800',
+        color: '#222',
         textAlign: 'center',
-    },
-    infoCard: {
-        backgroundColor: '#E0F2F1',
-        padding: 20,
-        borderRadius: 16,
-        borderLeftWidth: 4,
-        borderLeftColor: THEME_COLOR,
-    },
-    infoTitle: {
-        fontSize: 16,
-        fontWeight: '700',
-        color: '#00695C',
-        marginBottom: 8,
-    },
-    infoText: {
-        fontSize: 14,
-        color: '#004D40',
-        lineHeight: 20,
-    },
-    recommendationCard: {
-        backgroundColor: '#fff',
-        borderRadius: 16,
-        padding: 20,
-        borderWidth: 1,
-        borderColor: '#F0F0F0',
-        shadowColor: '#000',
-        shadowOpacity: 0.05,
-        shadowRadius: 10,
-        elevation: 2,
-    },
-    recommendationHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        marginBottom: 12,
-    },
-    recommendationName: {
-        fontSize: 18,
-        fontWeight: '700',
-        color: '#333',
-    },
-    recommendationSub: {
-        fontSize: 12,
-        color: THEME_COLOR,
-        fontWeight: '600',
-    },
-    recommendationReason: {
-        fontSize: 14,
-        color: '#555',
-        lineHeight: 20,
-        fontStyle: 'italic',
-    },
-    loadingRecommendation: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        padding: 20,
-        backgroundColor: '#F9F9F9',
-        borderRadius: 16,
     }
 });

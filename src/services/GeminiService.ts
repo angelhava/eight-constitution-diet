@@ -12,20 +12,20 @@ const genAI = new GoogleGenerativeAI(API_KEY);
  * Models supporting Vision (multimodal)
  */
 const VISION_MODELS = [
-    "gemini-1.5-flash-latest",
-    "gemini-1.5-flash",
-    "gemini-1.5-pro",
-    "gemini-1.5-pro-latest"
+    "gemini-flash-latest", // ✅ 작동 확인됨 - 가장 안정적인 비전/텍스트 모델
+    "gemini-1.5-flash",    // 기존 모델
+    "gemini-pro-vision",   // 레거시
+    "gemini-2.0-flash"     // ⚠️ 할당량 문제로 맨 마지막 순위로 이동
 ];
 
 const TEXT_MODELS = [
-    "gemini-1.5-flash",
+    "gemini-flash-latest", // ✅ 작동 확인됨
     "gemini-pro",
-    "gemini-1.5-pro",
-    "gemini-1.0-pro"
+    "gemini-1.5-flash",
+    "gemini-2.0-flash"     // ⚠️ 할당량 문제로 맨 마지막
 ];
 
-// Current working model and version
+// Current working model and version - Start with v1beta for latest models
 let currentWorkingModel = VISION_MODELS[0];
 let currentApiVersion: 'v1' | 'v1beta' = 'v1beta';
 
@@ -109,57 +109,57 @@ const extractJSON = (text: string) => {
 /**
  * Helper for exponential backoff retry on 429 error
  */
-const callWithRetry = async (fn: (modelInstance: any) => Promise<any>, mode: 'vision' | 'text' = 'text', maxRetries = 3, initialDelay = 2000) => {
+const callWithRetry = async (fn: (modelInstance: any) => Promise<any>, mode: 'vision' | 'text' = 'text', maxRetries = 4, initialDelay = 2000) => {
     let lastError: any;
 
-    // Ensure the current model is appropriate for the mode
-    const initialModels = mode === 'vision' ? VISION_MODELS : TEXT_MODELS;
-    if (!initialModels.includes(currentWorkingModel)) {
-        currentWorkingModel = initialModels[0];
-    }
+    const modelsToTry = mode === 'vision' ? VISION_MODELS : TEXT_MODELS;
+    let modelIdx = 0;
+    let versionIdx = 0; // 0: v1beta, 1: v1
+    const versions: ('v1beta' | 'v1')[] = ['v1beta', 'v1'];
 
-    for (let i = 0; i < maxRetries; i++) {
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
         try {
+            currentWorkingModel = modelsToTry[modelIdx];
+            currentApiVersion = versions[versionIdx];
+
+            console.log(`[GeminiService] Attempt ${attempt + 1}: ${currentWorkingModel} (${currentApiVersion})`);
             const currentModelInstance = getModel();
             return await fn(currentModelInstance);
         } catch (error: any) {
             lastError = error;
             const errorMsg = error.message || "";
+            const status = error.status;
 
-            // 1. Handle Model/Version Not Found (404/403)
-            const isNotFound = error.status === 404 || error.status === 403 ||
+            console.warn(`[GeminiService] AI Error (${currentWorkingModel}):`, errorMsg);
+
+            // 1. Quota Check
+            if (errorMsg.includes("Quota") || errorMsg.includes("quota")) {
+                throw new Error("💡 AI 사용 할당량이 소진되었습니다. 잠시 후 다시 시도해 주세요.");
+            }
+
+            // 2. Handle Found/Not Supported (Next Version or Next Model)
+            const isNotFound = status === 404 || status === 403 ||
                 errorMsg.includes("404") || errorMsg.includes("403") ||
                 errorMsg.includes("not found") || errorMsg.includes("not supported");
 
             if (isNotFound) {
-                if (currentApiVersion === 'v1beta') {
-                    console.log(`[GeminiService] '${currentWorkingModel}' not found in v1beta. Trying v1...`);
-                    currentApiVersion = 'v1';
-                    continue;
+                if (versionIdx === 0) {
+                    versionIdx = 1; // Try v1 for the same model
                 } else {
-                    const modelsToTry = mode === 'vision' ? VISION_MODELS : TEXT_MODELS;
-                    const currentIndex = modelsToTry.indexOf(currentWorkingModel);
-                    if (currentIndex < modelsToTry.length - 1) {
-                        const nextModel = modelsToTry[currentIndex + 1];
-                        console.warn(`🔄 Model '${currentWorkingModel}' fully failed. Switching to '${nextModel}' (v1beta)...`);
-                        currentWorkingModel = nextModel;
-                        currentApiVersion = 'v1beta';
-                        continue;
+                    versionIdx = 0; // Reset to v1beta for next model
+                    modelIdx++;
+                    if (modelIdx >= modelsToTry.length) {
+                        break; // No more models to try
                     }
                 }
-            }
-
-            // 2. Handle Quota Exhaustion
-            const isQuotaExceeded = errorMsg.includes("Quota") || errorMsg.includes("quota");
-            if (isQuotaExceeded) {
-                throw new Error("💡 [알림] 무료 AI 사용 할당량이 모두 소진되었습니다. 내일 다시 초기화되니 잠시 후 다시 시도해 보시거나 내일 이용해 주세요!");
+                continue;
             }
 
             // 3. Handle Rate Limit (429)
-            const isRateLimit = error.status === 429 || errorMsg.includes("429") || errorMsg.includes("exhausted") || errorMsg.includes("limit");
-            if (isRateLimit && i < maxRetries - 1) {
-                const delay = initialDelay * Math.pow(2, i);
-                console.log(`⚠️ AI 할당량(RPM) 초과. ${delay}ms 후 재시도합니다... (시도 ${i + 1}/${maxRetries})`);
+            const isRateLimit = status === 429 || errorMsg.includes("429") || errorMsg.includes("exhausted") || errorMsg.includes("limit");
+            if (isRateLimit && attempt < maxRetries - 1) {
+                const delay = initialDelay * Math.pow(2, attempt);
+                console.log(`⚠️ AI 할당량(RPM) 초과. ${delay}ms 후 재시도합니다... (시도 ${attempt + 1}/${maxRetries})`);
                 await new Promise(resolve => setTimeout(resolve, delay));
                 continue;
             }
@@ -169,7 +169,7 @@ const callWithRetry = async (fn: (modelInstance: any) => Promise<any>, mode: 'vi
             }
 
             console.error(`🔴 AI API Error (${mode}):`, {
-                status: error.status,
+                status: status,
                 message: errorMsg,
                 model: currentWorkingModel,
                 version: currentApiVersion,
@@ -183,13 +183,14 @@ const callWithRetry = async (fn: (modelInstance: any) => Promise<any>, mode: 'vi
 };
 
 export const GeminiService = {
+
     /**
-     * Analyzes an image with different modes: individual food, menu board, or table setting.
-     * @param base64Image Base64 encoded image string
-     * @param constitutionKey User's constitution key
-     * @param mode 'individual' | 'menu' | 'table'
-     */
-    async analyzeImage(base64Image: string, constitutionKey: string, mode: 'individual' | 'menu' | 'table' = 'individual') {
+ * Analyzes an image with different modes: individual food, menu board, table setting, or ingredients label.
+ * @param base64Image Base64 encoded image string
+ * @param constitutionKey User's constitution key
+ * @param mode 'individual' | 'menu' | 'table' | 'ingredients'
+ */
+    async analyzeImage(base64Image: string, constitutionKey: string, mode: 'individual' | 'menu' | 'table' | 'ingredients' = 'individual') {
         try {
             console.log(`[GeminiService] Starting analysis. Mode: ${mode}, Constitution: ${constitutionKey}`);
 
@@ -206,19 +207,27 @@ export const GeminiService = {
             let modeInstructions = "";
             if (mode === 'menu') {
                 modeInstructions = `
-                이 사진은 식당의 메뉴판입니다.
-                1. 메뉴판의 모든 음식을 파악하고, 위 제공된 체질 정보를 기준으로 유익(beneficial)/해로움(harmful)/보통(moderate)을 분석하세요.
-                `;
+            이 사진은 식당의 메뉴판입니다.
+            1. 메뉴판의 모든 음식을 파악하고, 위 제공된 체질 정보를 기준으로 유익(beneficial)/해로움(harmful)/보통(moderate)을 분석하세요.
+            `;
             } else if (mode === 'table') {
                 modeInstructions = `
-                이 사진은 상차림입니다.
-                1. 상 위의 각 음식을 식별하고, 위 체질 정보를 기준으로 유익(beneficial)/해로움(harmful)/보통(moderate)을 분석하세요.
-                `;
+            이 사진은 상차림입니다.
+            1. 상 위의 각 음식을 식별하고, 위 체질 정보를 기준으로 유익(beneficial)/해로움(harmful)/보통(moderate)을 분석하세요.
+            `;
+            } else if (mode === 'ingredients') {
+                modeInstructions = `
+            이 사진은 식품 포장지의 성분표(원재료명)입니다.
+            1. 성분표에 표시된 모든 원재료를 정확하게 읽어서 추출하세요.
+            2. 각 원재료가 위 체질 정보를 기준으로 유익(beneficial)/해로움(harmful)/보통(moderate)인지 분석하세요.
+            3. 특히 해로운 재료가 포함되어 있다면 명확히 경고하세요.
+            4. 주요 재료와 첨가물을 구분하여 분석하세요.
+            `;
             } else {
                 modeInstructions = `
-                이 사진은 음식입니다. 
-                1. 음식을 식별하고 위 체질 정보를 기준으로 유익(beneficial)/해로움(harmful)/보통(moderate)을 분석하세요.
-                `;
+            이 사진은 음식입니다. 
+            1. 음식을 식별하고 위 체질 정보를 기준으로 유익(beneficial)/해로움(harmful)/보통(moderate)을 분석하세요.
+            `;
             }
 
             const prompt = `
@@ -257,6 +266,8 @@ export const GeminiService = {
             };
 
             console.log("[GeminiService] Calling Gemini Vision API (with retry/model switch)...");
+            console.log(`[GeminiService] Image Data Length: ${base64Image.length} characters`);
+
             const result = await callWithRetry((m) => m.generateContent([prompt, imagePart]), 'vision');
             const response = await result.response;
             const text = response.text();
@@ -268,9 +279,16 @@ export const GeminiService = {
             console.error("🔴 Gemini Vision Error Full Detail:", {
                 message: error.message,
                 status: error.status,
-                stack: error.stack
+                stack: error.stack,
+                model: currentWorkingModel,
+                version: currentApiVersion
             });
-            // Provide a friendly error message or fallback if possible
+
+            // Handle specific location error if detected in message or status
+            if (error.message?.includes("location is not supported")) {
+                throw new Error("죄송합니다. 현재 계정의 지역 또는 설정에서 Gemini Vision 기능이 제한되어 있습니다. 나중에 다시 시도해 주세요.");
+            }
+
             throw new Error(`AI 분석 중 오류가 발생했습니다: ${error.message || '네트워크 상태를 확인해주세요.'}`);
         }
     },
